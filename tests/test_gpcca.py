@@ -31,10 +31,10 @@ from operator import itemgetter
 import numpy as np
 import pytest
 from scipy.linalg import hilbert, pinv, subspace_angles
-from scipy.linalg import hilbert, lu, pinv, subspace_angles
 from scipy.optimize import approx_fprime
 from scipy.sparse import csr_matrix, issparse
 
+import pygpcca
 from pygpcca._gpcca import (
     GPCCA,
     _cluster_by_isa,
@@ -1097,6 +1097,31 @@ class TestGradientOptimization:
         # Both produce valid memberships
         assert_allclose(g10.memberships.sum(axis=1), 1.0, atol=1e-10)
         assert np.all(g10.memberships >= -1e-8)
+
+    @pytest.mark.parametrize("method", ["Nelder-Mead", "CG"])
+    def test_starts_perturb_isa_initialization(self, method: str, mocker):
+        """Every start after the first perturbs the ISA initialization, not an earlier optimum."""
+        P, sd = get_known_input(mu(0))
+        X, _, _ = _do_schur(P, eta=sd, m=5)
+        spy = mocker.spy(pygpcca._gpcca, "_perturb_rotation")
+        _gpcca_core(X, method=method, n_starts=3)
+
+        assert spy.call_count == 2
+        for call in spy.call_args_list:
+            np.testing.assert_array_equal(call.args[0], _initialize_rot_matrix(X))
+
+    def test_multi_start_reproducible_by_default(self):
+        P, sd = get_known_input(mu(0))
+        X, _, _ = _do_schur(P, eta=sd, m=5)
+        chi_1, _, _ = _gpcca_core(X, method="CG", n_starts=5)
+        chi_2, _, _ = _gpcca_core(X, method="CG", n_starts=5)
+        np.testing.assert_array_equal(chi_1, chi_2)
+
+    def test_multi_start_invalid_method_raises(self):
+        P, sd = get_known_input(mu(0))
+        X, _, _ = _do_schur(P, eta=sd, m=3)
+        with pytest.raises(ValueError, match="Invalid optimization method"):
+            _gpcca_core(X, method="invalid", n_starts=3)
 
     def test_multi_start_deterministic_with_seed(self):
         """Same seed produces identical results."""

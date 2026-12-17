@@ -46,7 +46,7 @@ __credits__ = [
 
 
 from collections.abc import Callable
-from typing import TYPE_CHECKING, Literal, NamedTuple
+from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 try:
     from functools import cached_property  # type: ignore[attr-defined]
@@ -86,6 +86,8 @@ from pygpcca.utils._utils import (
 )
 
 __all__ = ["gpcca_coarsegrain", "GPCCA"]
+
+_OPTIMIZATION_METHODS = ("Nelder-Mead", "L-BFGS-B", "BFGS", "CG")
 
 
 def _put_constant_first(
@@ -490,7 +492,7 @@ def _jacobian(alpha: ArrayLike, X: ArrayLike) -> ArrayLike:
     -------
     Jacobian vector of shape `((m - 1) ^ 2,)`, the gradient of
     :math:`f = m - \mathrm{trace}(S)` with respect to ``alpha``.
-    """  # noqa: D205, D400
+    """
     n, m = X.shape
     k = m - 1
 
@@ -507,7 +509,6 @@ def _jacobian(alpha: ArrayLike, X: ArrayLike) -> ArrayLike:
     rot_mat[1:, 1:] = B
     result = _fill_matrix(rot_mat, X, _return_intermediates=True)
     A = result.rot_matrix
-    A_pre = result.A_pre
     argmax_indices = result.argmax_indices
     s = result.scale
 
@@ -592,8 +593,8 @@ def _opt_soft(
 
     if method == "Nelder-Mead":
         alpha, fopt, _, _, _ = fmin(_objective, alpha, args=(X,), full_output=True, disp=False)
-    elif method in ("L-BFGS-B", "BFGS", "CG"):
-        kwargs: dict = {"method": method, "jac": _jacobian}
+    elif method in _OPTIMIZATION_METHODS:
+        kwargs: dict[str, Any] = {"method": method, "jac": _jacobian}
         if method == "L-BFGS-B":
             kwargs["bounds"] = [(-1, 1)] * k**2
         else:
@@ -602,14 +603,13 @@ def _opt_soft(
         alpha = result.x
         fopt = result.fun
     else:
-        raise ValueError(
-            f"Invalid optimization method `{method!r}`. Valid options are: 'Nelder-Mead', 'L-BFGS-B', 'BFGS', 'CG'."
-        )
+        raise ValueError(f"Invalid optimization method `{method!r}`. Valid options are: {_OPTIMIZATION_METHODS}.")
 
     # Now reshape alpha into a (k,k)-matrix.
     rot_crop_matrix = np.reshape(alpha, (k, k))
 
     # Complete rot_mat to meet constraints (positivity, partition of unity).
+    rot_matrix = np.zeros((m, m))  # don't write into the caller's initial guess
     rot_matrix[1:, 1:] = rot_crop_matrix
     rot_matrix = _fill_matrix(rot_matrix, X)
 
@@ -633,14 +633,11 @@ def _opt_soft(
     return rot_matrix, chi, fopt
 
 
-@d.dedent
 class _FillMatrixResult(NamedTuple):
     """Intermediates from :func:`_fill_matrix` needed by the Jacobian."""
 
     rot_matrix: ArrayLike
     """Feasible rotation matrix of shape ``(m, m)``."""
-    A_pre: ArrayLike
-    """Pre-scaling rotation matrix of shape ``(m, m)``."""
     argmax_indices: ArrayLike
     """Row indices of the maximum in each column, shape ``(m,)``."""
     scale: float
@@ -684,12 +681,10 @@ def _fill_matrix(
 
     # Compute first row of A by maximum condition.
     dummy = -np.dot(X[:, 1:], rot_matrix[1:, :])
-    argmax_indices = np.argmax(dummy, axis=0)
     rot_matrix[0, :] = np.max(dummy, axis=0)
 
     # Reskale rot_mat to be in the feasible set.
     scale = np.sum(rot_matrix[0, :])
-    A_pre = rot_matrix.copy() if _return_intermediates else None
     rot_matrix = rot_matrix / scale
 
     # Make sure, that there are no zero or negative elements in the first row of A.
@@ -701,8 +696,7 @@ def _fill_matrix(
     if _return_intermediates:
         return _FillMatrixResult(
             rot_matrix=rot_matrix,
-            A_pre=A_pre,
-            argmax_indices=argmax_indices,
+            argmax_indices=np.argmax(dummy, axis=0),
             scale=scale,
         )
     return rot_matrix
@@ -752,7 +746,7 @@ def _gpcca_core(
     method: str = "Nelder-Mead",
     n_starts: int = 1,
     perturbation_scale: float = 0.1,
-    seed: int | None = None,
+    seed: int | None = 0,
 ) -> tuple[ArrayLike, ArrayLike, float]:
     r"""
     Core of the G-PCCA spectral clustering method with optimized memberships [Reuter18]_, [Reuter19]_.
@@ -769,7 +763,7 @@ def _gpcca_core(
         Optimization method for the rotation matrix. Valid options are:
 
         - ``'Nelder-Mead'`` - derivative-free simplex method (default).
-        - ``'L-BFGS-B'`` - gradient-based with bounds, recommended for ``m > 10``.
+        - ``'L-BFGS-B'`` - gradient-based with bounds.
         - ``'BFGS'`` - gradient-based without bounds.
         - ``'CG'`` - conjugate gradient.
     n_starts
@@ -783,8 +777,8 @@ def _gpcca_core(
         ``n_starts > 1``). Recommended range is 0.05-0.2; larger
         values risk producing degenerate solutions.
     seed
-        Random seed for reproducibility of the perturbations
-        (only used when ``n_starts > 1``).
+        Random seed of the perturbations (only used when ``n_starts > 1``).
+        With ``None``, results differ between runs.
 
     Returns
     -------
@@ -798,6 +792,8 @@ def _gpcca_core(
         %(crispness_ret)s
     """
     m = np.shape(X)[1]
+    if method not in _OPTIMIZATION_METHODS:  # the multi-start loop skips starts that raise `ValueError`
+        raise ValueError(f"Invalid optimization method `{method!r}`. Valid options are: {_OPTIMIZATION_METHODS}.")
 
     rot_matrix_init = _initialize_rot_matrix(X)
 
@@ -810,7 +806,7 @@ def _gpcca_core(
     # Multi-start: run from deterministic init + perturbed inits,
     # keep the result with the best crispness.
     rng = np.random.default_rng(seed)
-    best_chi, best_rot, best_fopt = None, None, np.inf
+    best: tuple[ArrayLike, ArrayLike, float] | None = None
 
     for i in range(n_starts):
         if i == 0:
@@ -833,14 +829,14 @@ def _gpcca_core(
             if len(set(assignments)) < m:
                 continue
 
-        if fopt_i < best_fopt:
-            best_chi, best_rot, best_fopt = chi_i, rot_i, fopt_i
+        if best is None or fopt_i < best[2]:
+            best = chi_i, rot_i, fopt_i
 
-    if best_chi is None:
+    if best is None:
         raise ValueError("All optimization starts failed. Try reducing `perturbation_scale`.")
 
-    crispness = (m - best_fopt) / m
-    return best_chi, best_rot, crispness
+    chi, rot_matrix, fopt = best
+    return chi, rot_matrix, (m - fopt) / m
 
 
 @d.dedent
@@ -1089,7 +1085,7 @@ class GPCCA:
         method: str = "Nelder-Mead",
         n_starts: int = 1,
         perturbation_scale: float = 0.1,
-        seed: int | None = None,
+        seed: int | None = 0,
     ) -> "GPCCA":
         r"""
         Full G-PCCA spectral clustering method with optimized memberships [Reuter18]_, [Reuter19]_.
@@ -1120,8 +1116,7 @@ class GPCCA:
             Optimization method for the rotation matrix. Valid options are:
 
             - ``'Nelder-Mead'`` - derivative-free simplex method (default).
-            - ``'L-BFGS-B'`` - gradient-based with bounds, recommended for
-              ``m > 10``.
+            - ``'L-BFGS-B'`` - gradient-based with bounds.
             - ``'BFGS'`` - gradient-based without bounds.
             - ``'CG'`` - conjugate gradient.
         n_starts
@@ -1136,8 +1131,8 @@ class GPCCA:
             when ``n_starts > 1``). Recommended range is 0.05-0.2;
             larger values risk producing degenerate solutions.
         seed
-            Random seed for reproducibility of the perturbations
-            (only used when ``n_starts > 1``).
+            Random seed of the perturbations (only used when
+            ``n_starts > 1``). With ``None``, results differ between runs.
 
         Returns
         -------
