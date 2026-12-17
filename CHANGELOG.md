@@ -8,6 +8,14 @@ and this project adheres to [Semantic Versioning][].
 [keep a changelog]: https://keepachangelog.com/
 [semantic versioning]: https://semver.org/
 
+## [Unreleased]
+
+### Added
+
+- `method` in `GPCCA.optimize` chooses the optimizer of the rotation matrix: besides `"Nelder-Mead"` (default), the
+  gradient-based `"CG"`, `"BFGS"` and `"L-BFGS-B"`. `n_starts`, `perturbation_scale` and `seed` control optimization
+  from several starting points [#65](https://github.com/GPCCA/pyGPCCA/pull/65).
+
 ## [1.1.1] - 2026-12-17
 
 ### Fixed
