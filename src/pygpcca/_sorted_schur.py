@@ -282,6 +282,18 @@ def sorted_krylov_schur(
     # Solve the eigensystem.
     E.solve()
 
+    # Gets the number of converged eigenpairs.
+    nconv = E.getConverged()
+
+    if nconv < min(k, 2):  # includes an empty invariant subspace
+        raise ValueError(
+            f"SLEPc converged `{nconv}` of the `{k}` requested eigenpairs, clustering needs at least 2. "
+            "Check that PETSc/SLEPc use real scalars, or use a larger `tol`."
+        )
+    # Warn, if nconv smaller than k.
+    if nconv < k:
+        warnings.warn(f"The number of converged eigenpairs is `{nconv}`, but `{k}` were requested.", stacklevel=2)
+
     # getInvariantSubspace() gets an orthonormal basis of the computed invariant subspace.
     # It returns a list of vectors.
     # The returned real vectors span an invariant subspace associated with the computed eigenvalues.
@@ -298,13 +310,6 @@ def sorted_krylov_schur(
     A = ds.getMat(SLEPc.DS.MatType.A)
     R = A.getDenseArray().astype(np.float64)
     ds.restoreMat(SLEPc.DS.MatType.A, A)
-
-    # Gets the number of converged eigenpairs.
-    nconv = E.getConverged()
-
-    # Warn, if nconv smaller than k.
-    if nconv < k:
-        warnings.warn(f"The number of converged eigenpairs is `{nconv}`, but `{k}` were requested.", stacklevel=2)
 
     # Collect the k dominant eigenvalues.
     eigenvalues = []
