@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning][].
   pairs from `method="brandts"` with the positive imaginary part first. With numpy/scipy linked against Apple
   Accelerate, `brandts` could cut a pair silently and return a non-invariant subspace
   [#68](https://github.com/GPCCA/pyGPCCA/issues/68).
+- `schur_matrix` and the order of `top_eigenvalues` now match `schur_vectors`, i.e. `P X = X R`. The first Schur
+  vector was replaced by the constant vector without updating `R`, which flipped signs in its first row whenever the
+  Schur solver returned the opposite sign. Memberships and the coarse-grained transition matrix were not affected
+  [#77](https://github.com/GPCCA/pyGPCCA/issues/77).
+- Say why clustering fails if the number of clusters separates eigenvalues that tie, for example 1 and -1 in a periodic
+  chain [#66](https://github.com/GPCCA/pyGPCCA/issues/66).
 
 ## [1.1.0] - 2026-11-13
 

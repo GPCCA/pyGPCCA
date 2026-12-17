@@ -88,87 +88,51 @@ from pygpcca.utils._utils import (
 __all__ = ["gpcca_coarsegrain", "GPCCA"]
 
 
-@d.dedent
-def _gram_schmidt_mod(X: ArrayLike, eta: ArrayLike) -> ArrayLike:
+def _put_constant_first(
+    Q: ArrayLike, R: ArrayLike, eigenvalues: ArrayLike, eta: ArrayLike
+) -> tuple[ArrayLike, ArrayLike, ArrayLike]:
     r"""
-    :math:`\eta`-orthonormalize Schur vectors.
+    Rotate sorted Schur vectors such that the first one is :math:`\sqrt{\eta}`.
 
-    This uses a modified, numerically stable version of Gram-Schmidt
-    Orthonormalization.
+    :math:`\sqrt{\eta}` is an eigenvector of :math:`\tilde{P}` with eigenvalue 1, but it is not the first Schur
+    vector if another eigenvalue ties with 1 and was sorted first, and its sign is arbitrary.
 
     Parameters
     ----------
-    X
-        Array of shape `(n, m)` consisting columnwise of the `m` dominant
-        Schur vectors of :math:`\tilde{P} = \mathtt{diag}(\sqrt{\eta}) P \mathtt{diag}(1.0. / \sqrt{eta})`.
-    %(eta)s
+    Q
+        Array of shape `(n, m)` with the orthonormal sorted Schur vectors of
+        :math:`\tilde{P} = \mathtt{diag}(\sqrt{\eta}) P \mathtt{diag}(1 / \sqrt{\eta})`.
+    R
+        The matching real Schur form of shape `(m, m)`.
+    eigenvalues
+        The eigenvalues of `R` in diagonal order.
+    eta
+        Input distribution of shape `(n,)`.
 
     Returns
     -------
-    Array of shape `(n, m)` with the orthonormalized `m` dominant Schur
-    vectors of :math:`\tilde{P}` in columns.
-    The elements of the first column are constantly equal :math:`\sqrt{eta}`.
+    `Q`, `R` and `eigenvalues` in the new basis; `R` is still quasi-upper-triangular.
     """
-    # Keep copy of the original (Schur) vectors for later sanity check.
-    Xc = np.copy(X)
-
-    # Initialize matrices.
-    n, m = X.shape
-    Q = np.zeros((n, m))
-    R = np.zeros((m, m))
-
-    # Search for the constant (Schur) vector, if explicitly present.
-    max_i = 0
-    for i in range(m):
-        vsum = np.sum(X[:, i])
-        dummy = np.ones(X[:, i].shape) * (vsum / n)
-        if np.allclose(X[:, i], dummy, rtol=1e-6, atol=1e-5):
-            max_i = i  # TODO: check, if more than one vec fulfills this
-
-    # Shift non-constant first (Schur) vector to the right.
-    X[:, max_i] = X[:, 0]
-    # Set first (Schur) vector equal sqrt(eta) (In _do_schur() the Q-matrix, orthogonalized by
-    # _gram_schmidt_mod(), will be multiplied with 1.0./sqrt(eta) - so the first (Schur) vector will
-    # become the unit vector 1!).
-    X[:, 0] = np.sqrt(eta)
-    # Raise, if the subspace changed!
-    dummy = subspace_angles(X, Xc)
-    if not np.allclose(dummy, 0.0, atol=1e-7, rtol=1e-5):
-        logging.error(Xc)
-        logging.error(X)
+    m = Q.shape[1]
+    sqrt_eta = np.sqrt(eta)
+    v = Q.T @ sqrt_eta  # coordinates of sqrt(eta) in the Schur basis
+    dev = np.linalg.norm(sqrt_eta - Q @ v)
+    if dev > 1e-7:
         raise ValueError(
-            "The subspace of Q derived by shifting a non-constant first (Schur)vector "
-            "to the right and setting the first (Schur) vector equal sqrt(eta) doesn't "
-            f"match the subspace of the original Q! The subspace angles are: {dummy}. "
-            f"Number of clusters: {m}."
+            f"The {m} dominant Schur vectors don't span the constant vector (distance {dev}), so they can't be "
+            f"clustered. This happens if choosing {m} clusters separates eigenvalues that tie: several eigenvalues "
+            "equal to 1 in a reducible chain, or 1 and -1 in a periodic chain with `z='LM'`. "
+            "Choose another number of clusters or `z='LR'`."
         )
 
-    # eta-orthonormalization
-    for j in range(m):
-        v = X[:, j]
-        for i in range(j):
-            R[i, j] = np.dot(Q[:, i].conj(), v)
-            v = v - np.dot(R[i, j], Q[:, i])
-        R[j, j] = np.linalg.norm(v)
-        Q[:, j] = np.true_divide(v, R[j, j])
+    # sqrt(eta) lies in the span of the first k + 1 Schur vectors and takes the place of the last of them, so the
+    # leading columns still span invariant subspaces and R stays quasi-upper-triangular.
+    k = np.flatnonzero(np.abs(v) > 1e-7)[-1]
+    Z, T = np.linalg.qr(np.column_stack([v, np.delete(np.eye(m), k, axis=1)]))
+    Z = Z * np.sign(np.diag(T))
+    order = np.r_[k, np.delete(np.arange(m), k)]
 
-    # Raise, if the subspace changed!
-    dummy = subspace_angles(Q, Xc)
-    if not np.allclose(dummy, 0.0, atol=1e-7, rtol=1e-5):
-        raise ValueError(
-            "The subspace of Q derived by eta-orthogonalization doesn't match the "
-            f"subspace of the original Q! The subspace angles are: {dummy}. "
-            f"Number of clusters: {m}."
-        )
-    # Raise, if the (Schur)vectors aren't orthogonal!
-    if not np.allclose(Q.conj().T.dot(Q), np.eye(Q.shape[1]), atol=1e-8, rtol=1e-5):
-        dev = np.max(np.abs(Q.conj().T.dot(Q) - np.eye(Q.shape[1])))
-        raise ValueError(
-            f"(Schur)vectors do not appear to be orthogonal. Largest absolute element-wise deviation in "
-            f"(Q^*TQ - I) is {dev}"
-        )
-
-    return Q
+    return Q @ Z, Z.T @ R @ Z, eigenvalues[order]
 
 
 @d.dedent
@@ -254,45 +218,16 @@ def _do_schur(
     # Make a Schur decomposition of P_bar and sort the Schur vectors (and form).
     R, Q, eigenvalues = sorted_schur(P_bar, m, z, method, tol_krylov=tol_krylov)  # Pbar!!!
 
-    # Orthonormalize the sorted Schur vectors Q via modified Gram-Schmidt-orthonormalization,
-    # if the (Schur)vectors aren't orthogonal!
-    if not np.allclose(Q.T.dot(Q * eta[:, None]), np.eye(Q.shape[1]), rtol=1e6 * EPS, atol=1e6 * EPS):
-        logging.debug("The Schur vectors aren't D-orthogonal so they are D-orthogonalized.")
-        Q = _gram_schmidt_mod(Q, eta)
-        # Transform the orthonormalized Schur vectors of P_bar back
-        # to orthonormalized Schur vectors X of P.
-        X = np.true_divide(Q, np.sqrt(eta)[:, None])
-    else:
-        # Search for the constant (Schur) vector, if explicitly present.
-        n, m = Q.shape
-        max_i = 0
-        for i in range(m):
-            vsum = np.sum(Q[:, i])
-            dummy = np.ones(Q[:, i].shape) * (vsum / n)
-            if np.allclose(Q[:, i], dummy, rtol=1e-6, atol=1e-5):
-                max_i = i  # TODO: check, if more than one vec fulfills this
-
-        # Shift non-constant first (Schur) vector to the right.
-        Q[:, max_i] = Q[:, 0]
-        # Transform the orthonormalized Schur vectors of P_bar back
-        # to orthonormalized Schur vectors X of P.
-        X = np.true_divide(Q, np.sqrt(eta)[:, None])
-        # Set first (Schur) vector equal 1.
-        X[:, 0] = 1.0
+    Q, R, eigenvalues = _put_constant_first(Q, R, eigenvalues, eta)
+    # Transform the orthonormal Schur vectors of P_bar back to D-orthonormal Schur vectors X of P.
+    X = np.true_divide(Q, np.sqrt(eta)[:, None])
+    X[:, 0] = 1.0
 
     if not X.shape[0] == N1:
         raise ValueError(
             f"The number of rows `n={X.shape[0]}` of the Schur vector matrix X doesn't match "
             f"those `n={P.shape[0]}` of P."
         )
-    # Raise, if the first column X[:,0] of the Schur vector matrix isn't constantly equal 1!
-    if not np.allclose(X[:, 0], 1.0, atol=1e-8, rtol=1e-5):
-        dev = np.max(np.abs(X[:, 0] - 1.0))
-        raise ValueError(
-            f"The first column X[:, 0] of the Schur vector matrix isn't constantly equal 1. The largest "
-            f"deviation from one is {dev}."
-        )
-
     # Raise, if the (Schur)vectors aren't D-orthogonal (don't fullfill the orthogonality condition)!
     if not np.allclose(X.T.dot(X * eta[:, None]), np.eye(X.shape[1]), atol=1e-6, rtol=1e-5):
         dev = np.max(np.abs(X.T.dot(X * eta[:, None]) - np.eye(X.shape[1])))
