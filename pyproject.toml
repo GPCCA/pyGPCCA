@@ -134,7 +134,8 @@ feature.krylov.dependencies.petsc4py = "*"
 feature.krylov.dependencies.python = ">=3.12"
 feature.krylov.dependencies.slepc4py = "*"
 # one BLAS thread: conda-forge BLAS otherwise oversubscribes cores
-feature.krylov.tasks.test = { cmd = "pytest", env = { OMP_NUM_THREADS = "1" } }
+# UCX_TLS: no network transports; with MPICH, UCX aborts MPI_Init on GitHub runners that have a `mana` device
+feature.krylov.tasks.test = { cmd = "pytest", env = { OMP_NUM_THREADS = "1", UCX_TLS = "self,sm" } }
 environments.krylov = [ "krylov", "test" ]
 
 [tool.ruff]
