@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning][].
   [#77](https://github.com/GPCCA/pyGPCCA/issues/77).
 - Say why clustering fails if the number of clusters separates eigenvalues that tie, for example 1 and -1 in a periodic
   chain [#66](https://github.com/GPCCA/pyGPCCA/issues/66).
+- Say so if SLEPc returns an empty invariant subspace or a single eigenpair, instead of failing later with an unrelated
+  error [#50](https://github.com/GPCCA/pyGPCCA/issues/50).
 
 ## [1.1.0] - 2026-11-13
 

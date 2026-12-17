@@ -498,6 +498,19 @@ class TestGPCCAMatlabUnit:
 
 @skip_if_no_petsc_slepc
 class TestPETScSLEPc:
+    @pytest.mark.parametrize("nconv", [0, 1])
+    def test_krylov_unconverged(self, nconv: int, mocker):
+        from slepc4py import SLEPc
+
+        class Unconverged(SLEPc.EPS):
+            def getConverged(self) -> int:
+                return nconv
+
+        mocker.patch.object(SLEPc, "EPS", Unconverged)
+        P, sd = get_known_input(mu(0))
+        with pytest.raises(ValueError, match=rf"SLEPc converged `{nconv}` of the `3` requested"):
+            _do_schur(P, eta=sd, m=3, method="krylov")
+
     def test_do_schur_krylov(self, example_matrix_mu: np.ndarray):
         N = 9
         P, sd = get_known_input(example_matrix_mu)
