@@ -30,7 +30,7 @@ from operator import itemgetter
 
 import numpy as np
 import pytest
-from scipy.linalg import hilbert, lu, pinv, subspace_angles
+from scipy.linalg import hilbert, pinv, subspace_angles
 from scipy.sparse import csr_matrix, issparse
 
 from pygpcca._gpcca import (
@@ -39,7 +39,6 @@ from pygpcca._gpcca import (
     _do_schur,
     _fill_matrix,
     _gpcca_core,
-    _gram_schmidt_mod,
     _indexsearch,
     _initialize_rot_matrix,
     _objective,
@@ -202,41 +201,6 @@ class TestGPCCAMatlabUnit:
         ):
             _fill_matrix(np.zeros((3, 3)), np.empty((3, 4)))
 
-    def test_gram_schmidt_shape_error_1(self):
-        with pytest.raises(ValueError, match=r"not enough values to unpack"):
-            _gram_schmidt_mod(np.array([3, 1]), np.array([1]))
-
-    def test_gram_schmidt_shape_error_2(self):
-        with pytest.raises(ValueError, match=r"not enough values to unpack"):
-            _gram_schmidt_mod(
-                np.array([3, 1]),
-                np.array([np.true_divide(9, np.sqrt(10)), np.true_divide(1, np.sqrt(10))]),
-            )
-
-    def test_gram_schmidt_mod_R2(self):
-        Q = _gram_schmidt_mod(np.array([[3, 1], [2, 2]], dtype=np.float64), np.array([0.5, 0.5]))
-        s = np.sqrt(0.5)
-
-        orthosys = np.array([[s, -s], [s, s]])
-
-        assert_allclose(Q, orthosys)
-
-    def test_gram_schmidt_mod_R4(self):
-        Q = _gram_schmidt_mod(
-            np.array([[1, 1, 1, 1], [-1, 4, 4, 1], [4, -2, 2, 0]], dtype=np.float64).T,
-            np.array([0.25, 0.25, 0.25, 0.25]),
-        )
-        d = np.true_divide
-        s2 = np.sqrt(2)
-        s3 = np.sqrt(3)
-
-        u1 = np.array([0.5] * 4)
-        u2 = np.array([d(-1, s2), d(s2, 3), d(s2, 3), d(-1, 3 * s2)])
-        u3 = np.array([d(1, 2 * s3), d(-5, 6 * s3), d(7, 6 * s3), d(-5, 6 * s3)])
-        orthosys = np.array([u1, u2, u3]).T
-
-        assert_allclose(Q, orthosys)
-
     def test_indexshape_shape_error(self):
         with pytest.raises(ValueError, match=r"The Schur vector matrix of shape \(3, 4\) has more columns than rows"):
             _indexsearch(np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0]]))
@@ -350,24 +314,6 @@ class TestGPCCAMatlabUnit:
 
         with pytest.raises(ValueError, match="The shape of alpha doesn't match with the shape of X: .+"):
             _objective(alpha, svecs)
-
-    def test_objective_1st_col(self, mocker):
-        # check_in_matlab: _objective
-        P, _ = get_known_input(mu(0))
-        N, M = P.shape[0], 4
-
-        _, L, _ = lu(P[:, :M])
-        mocker.patch(
-            "pygpcca._sorted_schur",
-            return_value=(np.eye(M), L, np.array([np.nan] * M)),
-        )
-        mocker.patch("pygpcca._gpcca._gram_schmidt_mod", return_value=L)
-
-        with pytest.raises(
-            ValueError,
-            match=r"The first column X\[:, 0\] of the Schur " r"vector matrix isn't constantly equal 1.",
-        ):
-            _do_schur(P, eta=np.true_divide(np.ones((N,), dtype=np.float64), N), m=M)
 
     def test_objective_1(self, svecs_mu0: np.ndarray, A_mu0_init: np.ndarray, A_mu0: np.ndarray):
         k = 3
@@ -1029,3 +975,47 @@ class TestConjugatePairs:
                 assert eigenvalues[i + 1] == np.conj(eigenvalues[i])
             else:
                 assert eigenvalues[i - 1] == np.conj(eigenvalues[i])
+
+
+def _periodic_chain(n: int) -> np.ndarray:
+    rng = np.random.default_rng(0)
+    P = np.zeros((n, n))
+    h = n // 2
+    P[:h, h:], P[h:, :h] = rng.random((h, h)), rng.random((h, h))
+    return P / P.sum(1, keepdims=True)
+
+
+class TestSchurBasis:
+    """`X`, `R` and the eigenvalues describe the same basis (#77), or the number of clusters is refused (#66)."""
+
+    @pytest.mark.parametrize("method", ["brandts", pytest.param("krylov", marks=skip_if_no_petsc_slepc)])
+    @pytest.mark.parametrize("uniform_eta", [True, False])
+    @pytest.mark.parametrize("chain", ["periodic", "aperiodic"])
+    def test_consistent(self, chain: str, uniform_eta: bool, method: str):
+        n, m = 100, 2 if chain == "periodic" else 4
+        rng = np.random.default_rng(1)
+        eta = np.full(n, 1 / n) if uniform_eta else rng.dirichlet(np.ones(n))
+        if chain == "periodic":
+            P = _periodic_chain(n)
+        else:  # four blocks: one eigenvalue 1 and three real ones well above the rest
+            P = np.kron(np.eye(4), np.ones((n // 4, n // 4))) * rng.random((n, n)) + 0.02 * rng.random((n, n))
+            P /= P.sum(1, keepdims=True)
+
+        X, R, eigenvalues = _do_schur(P, eta=eta, m=m, method=method)
+
+        assert_allclose(P @ X, X @ R)
+        assert_allclose(X[:, 0], 1.0)
+        assert_allclose(R[np.tril_indices(m, -1)], 0.0)
+        assert_allclose(np.diag(R), eigenvalues)
+        np.testing.assert_allclose(eigenvalues[0], 1.0)
+
+    def test_reducible_periodic(self):
+        P = np.array([[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 0, 1], [0, 0, 1, 0]], dtype=np.float64)
+
+        # eigenvalues 1, 1, 1, -1: three of them by magnitude is not a well-defined choice
+        with pytest.raises(ValueError, match=r"don't span the constant vector"):
+            GPCCA(P, z="LM").optimize(3)
+
+        assignment = GPCCA(P, z="LR").optimize(3).macrostate_assignment
+        assert assignment[2] == assignment[3]
+        assert len(set(assignment)) == 3
