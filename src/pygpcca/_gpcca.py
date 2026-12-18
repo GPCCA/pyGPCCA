@@ -60,12 +60,11 @@ except ImportError:
 
 
 import logging
+import os
 import sys
+import warnings
 
 if not sys.warnoptions:
-    import os
-    import warnings
-
     warnings.simplefilter("always", category=UserWarning)  # Change the filter in this process
     os.environ["PYTHONWARNINGS"] = "always::UserWarning"  # Also affect subprocesses
 
