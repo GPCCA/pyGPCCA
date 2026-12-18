@@ -28,13 +28,12 @@
 # You should have received a copy of the GNU Lesser General Public License along with this program.
 # If not, see <http://www.gnu.org/licenses/>.
 # --------------------------------------------------------------------------------------------------------------------
+import os
 import sys
+import warnings
 from typing import Literal
 
 if not sys.warnoptions:
-    import os
-    import warnings
-
     warnings.simplefilter("always", category=UserWarning)  # Change the filter in this process
     os.environ["PYTHONWARNINGS"] = "always::UserWarning"  # Also affect subprocesses
 
